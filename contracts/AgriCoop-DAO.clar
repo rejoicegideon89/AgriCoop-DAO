@@ -4,6 +4,7 @@
 (define-constant ERR-EQUIPMENT-NOT-AVAILABLE (err u103))
 (define-constant ERR-INVALID-PROPOSAL (err u104))
 (define-constant ERR-ALREADY-VOTED (err u105))
+(define-constant ERR-EQUIPMENT-NOT-RENTED (err u106))
 
 (define-data-var dao-admin principal tx-sender)
 (define-data-var membership-fee uint u1000)
@@ -17,6 +18,7 @@
         joined-height: uint,
         equipment-rentals: (list 10 uint),
         voting-power: uint,
+        reputation-score: uint,
     }
 )
 
@@ -66,6 +68,7 @@
             joined-height: current-height,
             equipment-rentals: (list),
             voting-power: u1,
+            reputation-score: u100,
         })
         (var-set treasury-balance
             (+ (var-get treasury-balance) (var-get membership-fee))
@@ -213,4 +216,74 @@
 
 (define-read-only (get-proposal-info (proposal-id uint))
     (map-get? proposals proposal-id)
+)
+
+(define-public (return-equipment (equipment-id uint))
+    (let (
+            (equipment-data (unwrap! (map-get? equipment equipment-id)
+                ERR-EQUIPMENT-NOT-AVAILABLE
+            ))
+            (member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED))
+        )
+        (asserts! (is-eq (get current-renter equipment-data) (some tx-sender))
+            ERR-EQUIPMENT-NOT-RENTED
+        )
+
+        (map-set equipment equipment-id
+            (merge equipment-data {
+                available: true,
+                current-renter: none,
+            })
+        )
+
+        (map-set members tx-sender
+            (merge member-data { reputation-score: (+ (get reputation-score member-data) u10) })
+        )
+        (ok true)
+    )
+)
+
+(define-public (participate-in-voting (proposal-id uint))
+    (let ((member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED)))
+        (map-set members tx-sender
+            (merge member-data {
+                reputation-score: (+ (get reputation-score member-data) u5),
+                voting-power: (+ (get voting-power member-data)
+                    (if (>= (get reputation-score member-data) u200)
+                        u1
+                        u0
+                    )),
+            })
+        )
+        (ok true)
+    )
+)
+
+(define-public (calculate-rental-discount (equipment-id uint))
+    (let (
+            (member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED))
+            (equipment-data (unwrap! (map-get? equipment equipment-id)
+                ERR-EQUIPMENT-NOT-AVAILABLE
+            ))
+            (base-rate (get daily-rate equipment-data))
+            (reputation (get reputation-score member-data))
+        )
+        (ok (if (>= reputation u300)
+            (/ (* base-rate u85) u100)
+            (if (>= reputation u200)
+                (/ (* base-rate u90) u100)
+                (if (>= reputation u150)
+                    (/ (* base-rate u95) u100)
+                    base-rate
+                )
+            )
+        ))
+    )
+)
+
+(define-read-only (get-member-reputation (member principal))
+    (match (map-get? members member)
+        member-data (ok (get reputation-score member-data))
+        (err ERR-NOT-AUTHORIZED)
+    )
 )
