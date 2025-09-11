@@ -5,6 +5,9 @@
 (define-constant ERR-INVALID-PROPOSAL (err u104))
 (define-constant ERR-ALREADY-VOTED (err u105))
 (define-constant ERR-EQUIPMENT-NOT-RENTED (err u106))
+(define-constant ERR-PRODUCT-NOT-AVAILABLE (err u107))
+(define-constant ERR-INSUFFICIENT-STOCK (err u108))
+(define-constant ERR-INVALID-PRICE (err u109))
 
 (define-data-var dao-admin principal tx-sender)
 (define-data-var membership-fee uint u1000)
@@ -56,9 +59,32 @@
     bool
 )
 
+(define-map marketplace-products
+    uint
+    {
+        seller: principal,
+        name: (string-ascii 50),
+        price-per-unit: uint,
+        available-quantity: uint,
+        total-sold: uint,
+        revenue-generated: uint,
+    }
+)
+
+(define-map member-contributions
+    principal
+    {
+        total-products-sold: uint,
+        total-revenue-generated: uint,
+        last-payout-height: uint,
+    }
+)
+
 (define-data-var next-proposal-id uint u0)
 (define-data-var treasury-balance uint u0)
 (define-data-var next-equipment-id uint u0)
+(define-data-var next-product-id uint u0)
+(define-data-var total-revenue-pool uint u0)
 
 (define-public (join-dao)
     (let ((current-height burn-block-height))
@@ -285,5 +311,165 @@
     (match (map-get? members member)
         member-data (ok (get reputation-score member-data))
         (err ERR-NOT-AUTHORIZED)
+    )
+)
+
+(define-public (list-product
+        (name (string-ascii 50))
+        (price-per-unit uint)
+        (quantity uint)
+    )
+    (let ((member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED)))
+        (asserts! (> price-per-unit u0) ERR-INVALID-PRICE)
+        (asserts! (> quantity u0) ERR-INVALID-AMOUNT)
+
+        (map-set marketplace-products (var-get next-product-id) {
+            seller: tx-sender,
+            name: name,
+            price-per-unit: price-per-unit,
+            available-quantity: quantity,
+            total-sold: u0,
+            revenue-generated: u0,
+        })
+
+        (var-set next-product-id (+ (var-get next-product-id) u1))
+        (ok true)
+    )
+)
+
+(define-public (purchase-product
+        (product-id uint)
+        (quantity uint)
+    )
+    (let (
+            (product-data (unwrap! (map-get? marketplace-products product-id)
+                ERR-PRODUCT-NOT-AVAILABLE
+            ))
+            (buyer-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED))
+            (total-cost (* (get price-per-unit product-data) quantity))
+            (seller-revenue (/ (* total-cost u70) u100))
+            (dao-share (- total-cost seller-revenue))
+        )
+        (asserts! (>= (get available-quantity product-data) quantity)
+            ERR-INSUFFICIENT-STOCK
+        )
+        (asserts! (>= (get balance buyer-data) total-cost)
+            ERR-INSUFFICIENT-BALANCE
+        )
+
+        (try! (stx-transfer? seller-revenue tx-sender (get seller product-data)))
+        (try! (stx-transfer? dao-share tx-sender (as-contract tx-sender)))
+
+        (map-set marketplace-products product-id
+            (merge product-data {
+                available-quantity: (- (get available-quantity product-data) quantity),
+                total-sold: (+ (get total-sold product-data) quantity),
+                revenue-generated: (+ (get revenue-generated product-data) seller-revenue),
+            })
+        )
+
+        (map-set members tx-sender
+            (merge buyer-data { balance: (- (get balance buyer-data) total-cost) })
+        )
+
+        (let ((current-contributions (default-to {
+                total-products-sold: u0,
+                total-revenue-generated: u0,
+                last-payout-height: u0,
+            }
+                (map-get? member-contributions (get seller product-data))
+            )))
+            (map-set member-contributions (get seller product-data)
+                (merge current-contributions {
+                    total-products-sold: (+ (get total-products-sold current-contributions) quantity),
+                    total-revenue-generated: (+ (get total-revenue-generated current-contributions)
+                        seller-revenue
+                    ),
+                })
+            )
+        )
+
+        (var-set total-revenue-pool (+ (var-get total-revenue-pool) dao-share))
+        (ok true)
+    )
+)
+
+(define-public (distribute-revenue-share (member principal))
+    (let (
+            (member-data (unwrap! (map-get? members member) ERR-NOT-AUTHORIZED))
+            (contributions (default-to {
+                total-products-sold: u0,
+                total-revenue-generated: u0,
+                last-payout-height: u0,
+            }
+                (map-get? member-contributions member)
+            ))
+            (reputation (get reputation-score member-data))
+            (base-share (/ (var-get total-revenue-pool) u100))
+            (reputation-multiplier (if (>= reputation u300)
+                u3
+                (if (>= reputation u200)
+                    u2
+                    u1
+                )
+            ))
+            (contribution-bonus (/ (get total-revenue-generated contributions) u10))
+            (total-payout (+ (* base-share reputation-multiplier) contribution-bonus))
+            (current-height burn-block-height)
+        )
+        (asserts!
+            (>= (- current-height (get last-payout-height contributions)) u144)
+            ERR-NOT-AUTHORIZED
+        )
+        (asserts! (> total-payout u0) ERR-INVALID-AMOUNT)
+        (asserts! (>= (var-get total-revenue-pool) total-payout)
+            ERR-INSUFFICIENT-BALANCE
+        )
+
+        (try! (as-contract (stx-transfer? total-payout tx-sender member)))
+
+        (map-set member-contributions member
+            (merge contributions { last-payout-height: current-height })
+        )
+
+        (var-set total-revenue-pool (- (var-get total-revenue-pool) total-payout))
+        (ok total-payout)
+    )
+)
+
+(define-read-only (get-product-info (product-id uint))
+    (map-get? marketplace-products product-id)
+)
+
+(define-read-only (get-member-contributions (member principal))
+    (map-get? member-contributions member)
+)
+
+(define-read-only (get-revenue-pool)
+    (var-get total-revenue-pool)
+)
+
+(define-read-only (calculate-member-payout (member principal))
+    (let (
+            (member-data (unwrap! (map-get? members member) ERR-NOT-AUTHORIZED))
+            (contributions (default-to {
+                total-products-sold: u0,
+                total-revenue-generated: u0,
+                last-payout-height: u0,
+            }
+                (map-get? member-contributions member)
+            ))
+            (reputation (get reputation-score member-data))
+            (base-share (/ (var-get total-revenue-pool) u100))
+            (reputation-multiplier (if (>= reputation u300)
+                u3
+                (if (>= reputation u200)
+                    u2
+                    u1
+                )
+            ))
+            (contribution-bonus (/ (get total-revenue-generated contributions) u10))
+        )
+        (ok (+ (* base-share reputation-multiplier) contribution-bonus))
     )
 )
