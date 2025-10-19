@@ -8,6 +8,12 @@
 (define-constant ERR-PRODUCT-NOT-AVAILABLE (err u107))
 (define-constant ERR-INSUFFICIENT-STOCK (err u108))
 (define-constant ERR-INVALID-PRICE (err u109))
+(define-constant ERR-POLICY-NOT-FOUND (err u110))
+(define-constant ERR-CLAIM-NOT-FOUND (err u111))
+(define-constant ERR-POLICY-EXPIRED (err u112))
+(define-constant ERR-INSUFFICIENT-PREMIUM-POOL (err u113))
+(define-constant ERR-CLAIM-ALREADY-PROCESSED (err u114))
+(define-constant ERR-INVALID-COVERAGE-TYPE (err u115))
 
 (define-data-var dao-admin principal tx-sender)
 (define-data-var membership-fee uint u1000)
@@ -80,11 +86,40 @@
     }
 )
 
+(define-map insurance-policies
+    uint
+    {
+        holder: principal,
+        coverage-type: uint,
+        premium: uint,
+        coverage-amount: uint,
+        start-height: uint,
+        end-height: uint,
+        active: bool,
+    }
+)
+
+(define-map insurance-claims
+    uint
+    {
+        claimant: principal,
+        policy-id: uint,
+        claim-type: (string-ascii 50),
+        amount-requested: uint,
+        filed-height: uint,
+        processed: bool,
+        approved: bool,
+    }
+)
+
 (define-data-var next-proposal-id uint u0)
 (define-data-var treasury-balance uint u0)
 (define-data-var next-equipment-id uint u0)
 (define-data-var next-product-id uint u0)
 (define-data-var total-revenue-pool uint u0)
+(define-data-var insurance-pool uint u0)
+(define-data-var next-policy-id uint u1)
+(define-data-var next-claim-id uint u1)
 
 (define-public (join-dao)
     (let ((current-height burn-block-height))
@@ -472,4 +507,139 @@
         )
         (ok (+ (* base-share reputation-multiplier) contribution-bonus))
     )
+)
+
+;; ===== AGRICULTURAL INSURANCE SYSTEM =====
+
+(define-public (purchase-insurance-policy
+        (coverage-type uint)
+        (coverage-amount uint)
+        (policy-duration uint)
+    )
+    (let (
+            (member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED))
+            (premium (unwrap! (calculate-premium coverage-type coverage-amount) ERR-INVALID-COVERAGE-TYPE))
+            (current-height burn-block-height)
+            (policy-id (var-get next-policy-id))
+        )
+        (asserts! (and (>= coverage-type u1) (<= coverage-type u3)) ERR-INVALID-COVERAGE-TYPE)
+        (asserts! (> coverage-amount u0) ERR-INVALID-AMOUNT)
+        (asserts! (> policy-duration u0) ERR-INVALID-AMOUNT)
+        (asserts! (>= (get balance member-data) premium) ERR-INSUFFICIENT-BALANCE)
+
+        (try! (stx-transfer? premium tx-sender (as-contract tx-sender)))
+
+        (map-set insurance-policies policy-id {
+            holder: tx-sender,
+            coverage-type: coverage-type,
+            premium: premium,
+            coverage-amount: coverage-amount,
+            start-height: current-height,
+            end-height: (+ current-height policy-duration),
+            active: true,
+        })
+
+        (map-set members tx-sender
+            (merge member-data { balance: (- (get balance member-data) premium) })
+        )
+
+        (var-set insurance-pool (+ (var-get insurance-pool) premium))
+        (var-set next-policy-id (+ policy-id u1))
+        (ok policy-id)
+    )
+)
+
+(define-public (file-insurance-claim
+        (policy-id uint)
+        (claim-type (string-ascii 50))
+        (amount-requested uint)
+    )
+    (let (
+            (policy-data (unwrap! (map-get? insurance-policies policy-id) ERR-POLICY-NOT-FOUND))
+            (current-height burn-block-height)
+            (claim-id (var-get next-claim-id))
+        )
+        (asserts! (is-eq (get holder policy-data) tx-sender) ERR-NOT-AUTHORIZED)
+        (asserts! (get active policy-data) ERR-POLICY-EXPIRED)
+        (asserts! (< current-height (get end-height policy-data)) ERR-POLICY-EXPIRED)
+        (asserts! (> amount-requested u0) ERR-INVALID-AMOUNT)
+        (asserts! (<= amount-requested (get coverage-amount policy-data)) ERR-INVALID-AMOUNT)
+
+        (map-set insurance-claims claim-id {
+            claimant: tx-sender,
+            policy-id: policy-id,
+            claim-type: claim-type,
+            amount-requested: amount-requested,
+            filed-height: current-height,
+            processed: false,
+            approved: false,
+        })
+
+        (var-set next-claim-id (+ claim-id u1))
+        (ok claim-id)
+    )
+)
+
+(define-public (process-insurance-claim
+        (claim-id uint)
+        (approve bool)
+    )
+    (let (
+            (claim-data (unwrap! (map-get? insurance-claims claim-id) ERR-CLAIM-NOT-FOUND))
+            (policy-data (unwrap! (map-get? insurance-policies (get policy-id claim-data))
+                ERR-POLICY-NOT-FOUND
+            ))
+            (amount (get amount-requested claim-data))
+        )
+        (asserts! (is-eq tx-sender (var-get dao-admin)) ERR-NOT-AUTHORIZED)
+        (asserts! (not (get processed claim-data)) ERR-CLAIM-ALREADY-PROCESSED)
+
+        (if approve
+            (begin
+                (asserts! (>= (var-get insurance-pool) amount) ERR-INSUFFICIENT-PREMIUM-POOL)
+                (try! (as-contract (stx-transfer? amount tx-sender (get claimant claim-data))))
+                (var-set insurance-pool (- (var-get insurance-pool) amount))
+            )
+            ;; If claim is denied, no payout
+            true
+        )
+
+        (map-set insurance-claims claim-id
+            (merge claim-data {
+                processed: true,
+                approved: approve,
+            })
+        )
+
+        (ok approve)
+    )
+)
+
+(define-read-only (calculate-premium (coverage-type uint) (coverage-amount uint))
+    (if (and (>= coverage-type u1) (<= coverage-type u3))
+        (let (
+                (base-rate (if (is-eq coverage-type u1)
+                    u5  ;; Crop insurance: 5% of coverage
+                    (if (is-eq coverage-type u2)
+                        u8  ;; Equipment insurance: 8% of coverage
+                        u6  ;; Livestock insurance: 6% of coverage
+                    )
+                ))
+            )
+            (ok (/ (* coverage-amount base-rate) u100))
+        )
+        (err ERR-INVALID-COVERAGE-TYPE)
+    )
+)
+
+(define-read-only (get-insurance-policy (policy-id uint))
+    (map-get? insurance-policies policy-id)
+)
+
+(define-read-only (get-insurance-claim (claim-id uint))
+    (map-get? insurance-claims claim-id)
+)
+
+(define-read-only (get-insurance-pool-balance)
+    (var-get insurance-pool)
 )
