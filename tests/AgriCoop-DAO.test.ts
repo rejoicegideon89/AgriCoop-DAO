@@ -1,5 +1,6 @@
 
 import { describe, expect, it } from "vitest";
+import { Cl } from "@stacks/transactions";
 
 const accounts = simnet.getAccounts();
 const deployer = accounts.get("deployer")!;
@@ -15,7 +16,7 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
   describe("Member Management", () => {
     it("allows users to join DAO", () => {
       const result = simnet.callPublicFn(contractName, "join-dao", [], wallet1);
-      expect(result.result).toBeOk(true);
+      expect(result.result).toBeOk(Cl.bool(true));
     });
   });
 
@@ -24,40 +25,40 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       const result = simnet.callReadOnlyFn(
         contractName, 
         "calculate-premium", 
-        ["u1", "u10000"], 
+        [Cl.uint(1), Cl.uint(10000)], 
         wallet1
       );
-      expect(result.result).toBeOk("u500"); // 5% of 10000
+      expect(result.result).toBeOk(Cl.uint(500)); // 5% of 10000
     });
 
     it("calculates premium correctly for equipment insurance", () => {
       const result = simnet.callReadOnlyFn(
         contractName,
         "calculate-premium", 
-        ["u2", "u10000"], 
+        [Cl.uint(2), Cl.uint(10000)], 
         wallet1
       );
-      expect(result.result).toBeOk("u800"); // 8% of 10000
+      expect(result.result).toBeOk(Cl.uint(800)); // 8% of 10000
     });
 
     it("calculates premium correctly for livestock insurance", () => {
       const result = simnet.callReadOnlyFn(
         contractName,
         "calculate-premium", 
-        ["u3", "u10000"], 
+        [Cl.uint(3), Cl.uint(10000)], 
         wallet1
       );
-      expect(result.result).toBeOk("u600"); // 6% of 10000
+      expect(result.result).toBeOk(Cl.uint(600)); // 6% of 10000
     });
 
     it("rejects premium calculation for invalid coverage type", () => {
       const result = simnet.callReadOnlyFn(
         contractName,
         "calculate-premium", 
-        ["u4", "u10000"], // Invalid coverage type
+        [Cl.uint(4), Cl.uint(10000)], // Invalid coverage type
         wallet1
       );
-      expect(result.result).toBeErr("u115"); // ERR-INVALID-COVERAGE-TYPE
+      expect(result.result).toBeErr(Cl.error(Cl.uint(115))); // ERR-INVALID-COVERAGE-TYPE
     });
   });
 
@@ -82,12 +83,11 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       const result = simnet.callPublicFn(
         contractName,
         "purchase-insurance-policy",
-        ["u1", "u5000", "u1000"], // Crop insurance, 5000 coverage, 1000 blocks duration
+        [Cl.uint(1), Cl.uint(5000), Cl.uint(1000)], // Crop insurance, 5000 coverage, 1000 blocks duration
         wallet1
       );
-      expect(result.result).toBeOk("u1"); // First policy ID
+      expect(result.result).toBeOk(Cl.uint(1)); // First policy ID
       
-      // Verify pool balance increased
       const poolResult = simnet.callReadOnlyFn(
         contractName,
         "get-insurance-pool-balance",
@@ -105,10 +105,10 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       const result = simnet.callPublicFn(
         contractName,
         "purchase-insurance-policy",
-        ["u0", "u5000", "u1000"], // Invalid coverage type
+        [Cl.uint(0), Cl.uint(5000), Cl.uint(1000)], // Invalid coverage type
         wallet1
       );
-      expect(result.result).toBeErr("u115"); // ERR-INVALID-COVERAGE-TYPE
+      expect(result.result).toBeErr(Cl.uint(115)); // ERR-INVALID-COVERAGE-TYPE
     });
 
     it("allows member to file claim on valid policy", () => {
@@ -118,7 +118,7 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       simnet.callPublicFn(
         contractName,
         "purchase-insurance-policy",
-        ["u1", "u5000", "u1000"],
+        [Cl.uint(1), Cl.uint(5000), Cl.uint(1000)],
         wallet1
       );
 
@@ -126,10 +126,10 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       const result = simnet.callPublicFn(
         contractName,
         "file-insurance-claim",
-        ["u1", "'Storm damage'", "u2000"], // Policy 1, claim type, amount
+        [Cl.uint(1), Cl.stringAscii("Storm damage"), Cl.uint(2000)], // Policy 1, claim type, amount
         wallet1
       );
-      expect(result.result).toBeOk("u1"); // First claim ID
+      expect(result.result).toBeOk(Cl.uint(1)); // First claim ID
     });
 
     it("allows admin to process claims", () => {
@@ -139,13 +139,13 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       simnet.callPublicFn(
         contractName,
         "purchase-insurance-policy",
-        ["u1", "u5000", "u1000"],
+        [Cl.uint(1), Cl.uint(5000), Cl.uint(1000)],
         wallet1
       );
       simnet.callPublicFn(
         contractName,
         "file-insurance-claim",
-        ["u1", "'Valid claim'", "u200"],
+        [Cl.uint(1), Cl.stringAscii("Valid claim"), Cl.uint(200)],
         wallet1
       );
 
@@ -153,10 +153,10 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       const result = simnet.callPublicFn(
         contractName,
         "process-insurance-claim",
-        ["u1", "true"], // Claim ID 1, approve = true
+        [Cl.uint(1), Cl.bool(true)], // Claim ID 1, approve = true
         deployer // Admin account
       );
-      expect(result.result).toBeOk(true);
+      expect(result.result).toBeOk(Cl.bool(true));
     });
 
     it("rejects claim processing by non-admin", () => {
@@ -166,13 +166,13 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       simnet.callPublicFn(
         contractName,
         "purchase-insurance-policy",
-        ["u1", "u5000", "u1000"],
+        [Cl.uint(1), Cl.uint(5000), Cl.uint(1000)],
         wallet1
       );
       simnet.callPublicFn(
         contractName,
         "file-insurance-claim",
-        ["u1", "'Unauthorized'", "u2000"],
+        [Cl.uint(1), Cl.stringAscii("Unauthorized"), Cl.uint(2000)],
         wallet1
       );
 
@@ -180,10 +180,10 @@ describe("AgriCoop-DAO Insurance System Tests", () => {
       const result = simnet.callPublicFn(
         contractName,
         "process-insurance-claim",
-        ["u1", "true"],
+        [Cl.uint(1), Cl.bool(true)],
         wallet2 // Non-admin account
       );
-      expect(result.result).toBeErr("u100"); // ERR-NOT-AUTHORIZED
+      expect(result.result).toBeErr(Cl.uint(100)); // ERR-NOT-AUTHORIZED
     });
   });
 });

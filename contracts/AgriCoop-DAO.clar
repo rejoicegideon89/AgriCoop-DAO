@@ -518,14 +518,17 @@
     )
     (let (
             (member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED))
-            (premium (unwrap! (calculate-premium coverage-type coverage-amount) ERR-INVALID-COVERAGE-TYPE))
+            (premium (unwrap! (calculate-premium coverage-type coverage-amount)
+                ERR-INVALID-COVERAGE-TYPE
+            ))
             (current-height burn-block-height)
             (policy-id (var-get next-policy-id))
         )
-        (asserts! (and (>= coverage-type u1) (<= coverage-type u3)) ERR-INVALID-COVERAGE-TYPE)
+        (asserts! (and (>= coverage-type u1) (<= coverage-type u3))
+            ERR-INVALID-COVERAGE-TYPE
+        )
         (asserts! (> coverage-amount u0) ERR-INVALID-AMOUNT)
         (asserts! (> policy-duration u0) ERR-INVALID-AMOUNT)
-        (asserts! (>= (get balance member-data) premium) ERR-INSUFFICIENT-BALANCE)
 
         (try! (stx-transfer? premium tx-sender (as-contract tx-sender)))
 
@@ -538,10 +541,6 @@
             end-height: (+ current-height policy-duration),
             active: true,
         })
-
-        (map-set members tx-sender
-            (merge member-data { balance: (- (get balance member-data) premium) })
-        )
 
         (var-set insurance-pool (+ (var-get insurance-pool) premium))
         (var-set next-policy-id (+ policy-id u1))
@@ -561,9 +560,13 @@
         )
         (asserts! (is-eq (get holder policy-data) tx-sender) ERR-NOT-AUTHORIZED)
         (asserts! (get active policy-data) ERR-POLICY-EXPIRED)
-        (asserts! (< current-height (get end-height policy-data)) ERR-POLICY-EXPIRED)
+        (asserts! (< current-height (get end-height policy-data))
+            ERR-POLICY-EXPIRED
+        )
         (asserts! (> amount-requested u0) ERR-INVALID-AMOUNT)
-        (asserts! (<= amount-requested (get coverage-amount policy-data)) ERR-INVALID-AMOUNT)
+        (asserts! (<= amount-requested (get coverage-amount policy-data))
+            ERR-INVALID-AMOUNT
+        )
 
         (map-set insurance-claims claim-id {
             claimant: tx-sender,
@@ -596,7 +599,9 @@
 
         (if approve
             (begin
-                (asserts! (>= (var-get insurance-pool) amount) ERR-INSUFFICIENT-PREMIUM-POOL)
+                (asserts! (>= (var-get insurance-pool) amount)
+                    ERR-INSUFFICIENT-PREMIUM-POOL
+                )
                 (try! (as-contract (stx-transfer? amount tx-sender (get claimant claim-data))))
                 (var-set insurance-pool (- (var-get insurance-pool) amount))
             )
@@ -615,17 +620,18 @@
     )
 )
 
-(define-read-only (calculate-premium (coverage-type uint) (coverage-amount uint))
+(define-read-only (calculate-premium
+        (coverage-type uint)
+        (coverage-amount uint)
+    )
     (if (and (>= coverage-type u1) (<= coverage-type u3))
-        (let (
-                (base-rate (if (is-eq coverage-type u1)
-                    u5  ;; Crop insurance: 5% of coverage
-                    (if (is-eq coverage-type u2)
-                        u8  ;; Equipment insurance: 8% of coverage
-                        u6  ;; Livestock insurance: 6% of coverage
-                    )
-                ))
-            )
+        (let ((base-rate (if (is-eq coverage-type u1)
+                u5 ;; Crop insurance: 5% of coverage
+                (if (is-eq coverage-type u2)
+                    u8 ;; Equipment insurance: 8% of coverage
+                    u6 ;; Livestock insurance: 6% of coverage
+                )
+            )))
             (ok (/ (* coverage-amount base-rate) u100))
         )
         (err ERR-INVALID-COVERAGE-TYPE)
@@ -642,4 +648,43 @@
 
 (define-read-only (get-insurance-pool-balance)
     (var-get insurance-pool)
+)
+
+(define-read-only (get-member-dashboard (member principal))
+    (match (map-get? members member)
+        member-data (let (
+                (contributions (default-to {
+                    total-products-sold: u0,
+                    total-revenue-generated: u0,
+                    last-payout-height: u0,
+                }
+                    (map-get? member-contributions member)
+                ))
+                (payout-response (calculate-member-payout member))
+            )
+            (match payout-response
+                payout (some {
+                    member: member,
+                    balance: (get balance member-data),
+                    joined-height: (get joined-height member-data),
+                    voting-power: (get voting-power member-data),
+                    reputation-score: (get reputation-score member-data),
+                    total-products-sold: (get total-products-sold contributions),
+                    total-revenue-generated: (get total-revenue-generated contributions),
+                    pending-payout: payout,
+                })
+                err-code (some {
+                    member: member,
+                    balance: (get balance member-data),
+                    joined-height: (get joined-height member-data),
+                    voting-power: (get voting-power member-data),
+                    reputation-score: (get reputation-score member-data),
+                    total-products-sold: (get total-products-sold contributions),
+                    total-revenue-generated: (get total-revenue-generated contributions),
+                    pending-payout: u0,
+                })
+            )
+        )
+        none
+    )
 )
