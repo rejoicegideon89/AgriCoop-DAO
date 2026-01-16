@@ -138,6 +138,38 @@
     )
 )
 
+(define-public (deposit-treasury-balance (amount uint))
+    (let (
+            (member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED))
+            (new-balance (+ (get balance member-data) amount))
+        )
+        (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+        (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+        (map-set members tx-sender
+            (merge member-data { balance: new-balance })
+        )
+        (var-set treasury-balance (+ (var-get treasury-balance) amount))
+        (ok new-balance)
+    )
+)
+
+(define-public (withdraw-treasury-balance (amount uint))
+    (let (
+            (member-data (unwrap! (map-get? members tx-sender) ERR-NOT-AUTHORIZED))
+            (recipient tx-sender)
+        )
+        (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+        (asserts! (>= (get balance member-data) amount) ERR-INSUFFICIENT-BALANCE)
+        (asserts! (>= (var-get treasury-balance) amount) ERR-INSUFFICIENT-BALANCE)
+        (try! (as-contract (stx-transfer? amount tx-sender recipient)))
+        (map-set members recipient
+            (merge member-data { balance: (- (get balance member-data) amount) })
+        )
+        (var-set treasury-balance (- (var-get treasury-balance) amount))
+        (ok amount)
+    )
+)
+
 (define-public (add-equipment
         (name (string-ascii 50))
         (daily-rate uint)
